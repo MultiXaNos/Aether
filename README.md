@@ -1,4 +1,4 @@
 # Aether
 
-La [spécification du runtime PLC](SPECIFICATION.md) décrit le périmètre et les
-exigences du premier jalon fondé sur Zephyr.
+The [PLC runtime specification](SPECIFICATION.md) describes the scope and
+requirements of the first Zephyr-based milestone.

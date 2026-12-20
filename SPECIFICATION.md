@@ -1,182 +1,177 @@
-# Spécification du runtime PLC Aether
+# Aether PLC Runtime Specification
 
-## 1. Objet et statut
+## 1. Purpose and status
 
-Ce document décrit les exigences du premier jalon d'Aether, un runtime PLC
-reposant sur Zephyr pour l'ordonnancement, le temps et l'accès aux périphériques.
-Il sert de référence aux développements et aux revues. Les éléments marqués
-« à décider » ne constituent pas des fonctionnalités déjà disponibles.
+This document defines the requirements for Aether's first milestone: a PLC
+runtime that relies on Zephyr for scheduling, timekeeping, and peripheral
+access. It is the reference for development and reviews. Items marked "to be
+decided" are not implemented features.
 
-Le premier jalon vise une exécution testable sur `native_sim`. Une cible
-matérielle et son jeu d'E/S seront choisis ultérieurement. Aether n'est pas
-présenté comme un système certifié pour la sûreté fonctionnelle.
+The first milestone targets testable execution on `native_sim`. A physical
+target and its I/O set will be selected later. Aether is not represented as a
+functional-safety-certified system.
 
-## 2. Périmètre
+## 2. Scope
 
-Le runtime doit exécuter des programmes PLC écrits en C++, compilés et liés au
-firmware. Il doit gérer des tâches périodiques, un cycle d'E/S explicite, les
-états du runtime, la détection des défauts et des diagnostics exploitables.
-Zephyr fournit les mécanismes d'exécution et les interfaces de périphériques ;
-Aether définit les règles PLC au-dessus de ces mécanismes.
+The runtime shall execute PLC programs written in C++, compiled and linked into
+the firmware. It shall manage periodic tasks, an explicit I/O cycle, runtime
+states, fault detection, and actionable diagnostics. Zephyr provides execution
+mechanisms and peripheral interfaces; Aether defines the PLC rules on top of
+them.
 
-Hors périmètre du premier jalon : compilation ou interprétation des langages
-IEC 61131-3, chargement dynamique, édition en ligne, persistance des variables,
-protocoles industriels, interface de programmation distante, redondance et
-certification. L'emploi du terme PLC n'implique pas une conformité à la norme
-IEC 61131-3.
+Out of scope for the first milestone: compilation or interpretation of
+IEC 61131-3 languages, dynamic loading, online editing, variable persistence,
+industrial protocols, a remote programming interface, redundancy, and
+certification. Use of the term PLC does not imply compliance with IEC 61131-3.
 
-## 3. Modèle d'exécution
+## 3. Execution model
 
-- Une configuration statique déclare les tâches, leur période, leur priorité,
-  leur programme C++ et les E/S nécessaires. Une configuration invalide doit
-  être refusée avant le passage en exécution, avec un diagnostic.
-- Chaque tâche possède une activation périodique gérée par Zephyr. Son échéance
-  est égale à sa période. Les priorités applicatives sont traduites en priorités
-  Zephyr ; la configuration ne doit pas empêcher la surveillance des échéances.
-- Les activations suivent une grille temporelle monotone établie au démarrage :
-  la durée d'un cycle ne doit pas être ajoutée à la période. Les tâches de même
-  priorité ne bénéficient d'aucune garantie d'ordre relatif.
-- Pour chaque activation, le runtime acquiert les entrées, exécute une fois le
-  programme sur une image cohérente de ces entrées, puis publie les sorties si
-  le cycle a réussi et que le runtime est toujours autorisé à le faire.
-- Une activation non terminée à son échéance est un défaut. Il ne faut ni
-  lancer une seconde instance de la même tâche, ni accumuler des activations
-  en attente pour les rejouer. Une activation manquée est également un défaut.
-- Les programmes s'exécutent dans le même firmware et ne sont pas isolés
-  matériellement les uns des autres. Ils doivent terminer avant leur échéance,
-  ne pas bloquer indéfiniment et ne pas accéder directement aux sorties
-  matérielles gérées par le runtime.
+- A static configuration declares tasks, their periods and priorities, their
+  C++ programs, and required I/O. Invalid configuration shall be rejected
+  before entering the running state, with a diagnostic.
+- Each task has a periodic activation managed by Zephyr. Its deadline equals
+  its period. Application priorities are mapped to Zephyr priorities; the
+  configuration shall not prevent deadline monitoring.
+- Activations follow a monotonic time grid established at startup: cycle
+  execution time shall not be added to the period. No relative ordering is
+  guaranteed between tasks at the same priority.
+- On each activation, the runtime acquires inputs, executes the program once
+  against a consistent input image, and publishes outputs only if the cycle
+  succeeds and the runtime is still authorized to do so.
+- An activation that has not completed by its deadline is a fault. The runtime
+  shall neither start a second instance of the same task nor accumulate
+  pending activations for replay. A missed activation is also a fault.
+- Programs run in the same firmware and are not isolated from one another by
+  hardware. They must complete before their deadlines, must not block
+  indefinitely, and must not directly access hardware outputs managed by the
+  runtime.
 
-L'ordonnancement Zephyr est préemptif selon sa configuration et ses priorités ;
-la période demandée ne constitue pas à elle seule une garantie de temps réel.
-Les interruptions, les sections non préemptibles et les appels bloquants
-doivent être pris en compte lors du dimensionnement. Les durées minimales de
-période et la précision effectivement supportées restent à mesurer par cible.
+Zephyr scheduling is preemptive according to its configuration and priorities;
+the requested period alone is not a real-time guarantee. Interrupts,
+non-preemptible sections, and blocking calls must be considered when sizing
+the system. The minimum supported period and achievable precision remain to
+be measured on each target.
 
-## 4. Entrées, sorties et partage des données
+## 4. Inputs, outputs, and data sharing
 
-- L'acquisition produit, pour chaque activation, une image d'entrées stable
-  pendant l'exécution du programme. Elle ne promet pas que toutes les entrées
-  physiques ont été échantillonnées simultanément.
-- Les sorties calculées sont préparées séparément des sorties appliquées. Le
-  runtime ne publie pas les résultats partiels d'un programme en cours. Les
-  sorties physiques peuvent néanmoins être mises à jour successivement : leur
-  simultanéité n'est pas garantie par cette spécification.
-- Une sortie physique ne peut être possédée que par une seule tâche. Un conflit
-  de propriété est une erreur de configuration. Les entrées peuvent être lues
-  par plusieurs tâches ; leurs images respectives ne sont pas nécessairement
-  acquises au même instant.
-- Les données partagées entre tâches exigent une synchronisation explicite.
-  Aucune cohérence globale entre images de tâches distinctes n'est implicite.
-- Une erreur d'acquisition ou de publication est un défaut : elle est signalée
-  et ne doit pas être masquée par une valeur présentée comme valide.
-- L'adaptation aux E/S utilise les interfaces Zephyr et reste séparée de la
-  logique PLC. Pour `native_sim`, des E/S simulées et contrôlables doivent
-  permettre de vérifier le cycle sans matériel.
+- For each activation, acquisition produces an input image that remains stable
+  while the program executes. This does not promise that all physical inputs
+  were sampled simultaneously.
+- Computed outputs are staged separately from applied outputs. The runtime
+  shall not publish partial results from a program that is still running.
+  Physical outputs may still be updated sequentially; this specification does
+  not guarantee simultaneous updates.
+- A physical output may be owned by only one task. Conflicting ownership is a
+  configuration error. Inputs may be read by multiple tasks; their respective
+  images are not necessarily acquired at the same time.
+- Data shared between tasks requires explicit synchronization. No global
+  consistency between images from separate tasks is implied.
+- An acquisition or publication error is a fault: it must be reported and
+  must not be hidden by a value presented as valid.
+- I/O adaptation uses Zephyr interfaces and remains separate from PLC logic.
+  For `native_sim`, controllable simulated I/O shall allow the cycle to be
+  tested without hardware.
 
-## 5. États et gestion des défauts
+## 5. Runtime states and fault handling
 
-Le runtime expose au minimum les états suivants :
+The runtime shall expose at least the following states:
 
-| État | Signification |
+| State | Meaning |
 | --- | --- |
-| Initialisation | Validation de la configuration et préparation des ressources et E/S. |
-| Prêt | Initialisation réussie, sorties maintenues dans leur état sûr ; aucune tâche PLC active. |
-| Exécution | Activations périodiques autorisées. |
-| Défaut | Défaut mémorisé, nouvelles activations et publications normales interdites ; mise en état sûr demandée. |
-| Arrêté | Exécution arrêtée et sorties maintenues dans leur état sûr. |
+| Initializing | Validating configuration and preparing resources and I/O. |
+| Ready | Initialization succeeded; outputs are held in their safe state and no PLC tasks are active. |
+| Running | Periodic activations are enabled. |
+| Faulted | A fault is latched; new activations and normal output publications are prohibited, and a safe-state transition is requested. |
+| Stopped | Execution has stopped and outputs are held in their safe state. |
 
-Une initialisation réussie mène à l'état prêt ; une commande explicite autorise
-le passage en exécution. Une demande d'arrêt interdit les nouvelles activations
-et publications normales, demande l'état sûr et mène à l'état arrêté une fois
-les activités arrêtées. Un défaut détecté lors de l'initialisation, de
-l'exécution ou de l'arrêt mène à l'état défaut. Le retour depuis cet état
-requiert une action explicite après suppression de la cause et vérification que
-les activités précédentes ne peuvent plus publier de sorties. Le démarrage et
-la reprise ne doivent pas avoir lieu automatiquement.
+Successful initialization leads to the ready state; an explicit command
+authorizes transition to running. A stop request prohibits new activations
+and normal publications, requests the safe state, and leads to stopped once
+activities have stopped. A fault detected during initialization, execution,
+or stopping leads to faulted. Leaving this state requires an explicit action
+after the cause has been cleared and it has been verified that previous
+activities can no longer publish outputs. Startup and resumption shall not
+occur automatically.
 
-Les dépassements d'échéance, activations manquées et erreurs d'E/S déclenchent
-au minimum un défaut. Le diagnostic conserve la cause et, si disponibles,
-l'identité de la tâche ou de l'E/S et l'instant de détection. La première cause
-doit rester identifiable même si d'autres défauts suivent.
+Deadline overruns, missed activations, and I/O errors trigger at least a
+fault. Diagnostics retain the cause and, when available, the identity of the
+task or I/O and the time of detection. The first cause must remain identifiable
+even if further faults occur.
 
-L'état sûr est défini explicitement pour chaque sortie dans la configuration ;
-il ne signifie pas nécessairement la valeur zéro. Lors d'un défaut ou d'un
-arrêt, le runtime interdit toute publication normale ultérieure et demande
-l'application des valeurs sûres. Cette interdiction doit également couvrir la
-course entre une publication en cours et la détection du défaut. Une erreur
-d'application de l'état sûr doit être signalée ; le runtime ne doit pas
-prétendre que les sorties physiques sont sûres si cela ne peut être confirmé.
+The safe state is explicitly defined for each output in the configuration;
+it does not necessarily mean zero. On a fault or stop, the runtime prohibits
+any subsequent normal publication and requests application of the safe
+values. This prohibition must also cover the race between an in-progress
+publication and fault detection. Failure to apply the safe state must be
+reported; the runtime shall not claim that physical outputs are safe if this
+cannot be confirmed.
 
-Une tâche C++ bloquée ne peut pas être supposée annulable sans risque. Le
-runtime doit empêcher la publication tardive de ses résultats, sans supposer
-qu'elle s'est arrêtée. La surveillance doit pouvoir détecter une échéance
-dépassée indépendamment du retour de la tâche, sous réserve que Zephyr et le
-mécanisme de surveillance puissent encore s'exécuter.
+A blocked C++ task cannot be assumed to be safely cancellable. The runtime
+must prevent late results from being published without assuming that the task
+has stopped. Deadline monitoring must be able to detect an overrun
+independently of the task returning, provided Zephyr and the monitoring
+mechanism can still run.
 
-**Limite de sûreté :** un défaut logiciel, une interruption bloquée, une panne
-d'alimentation, un pilote défaillant ou une sortie physique défectueuse peuvent
-empêcher la détection ou l'application de l'état sûr. Une application réelle
-doit analyser ses risques et prévoir, si nécessaire, des protections
-indépendantes, telles qu'un watchdog matériel et une chaîne de sécurité.
-Aucune garantie de sûreté fonctionnelle ou de délai maximal de mise en sécurité
-n'est revendiquée ici.
+**Safety limitation:** a software fault, a blocked interrupt, power loss, a
+failed driver, or a defective physical output may prevent detection or
+application of the safe state. A real application must perform a risk analysis
+and, where necessary, provide independent protections such as a hardware
+watchdog and a safety chain. No functional safety certification or maximum
+safe-state transition time is claimed here.
 
-## 6. Diagnostics et observabilité
+## 6. Diagnostics and observability
 
-Le runtime doit rendre accessibles son état courant, la première cause de
-défaut et les informations nécessaires pour identifier la tâche ou l'E/S
-concernée. Pour chaque tâche, il doit permettre d'observer au minimum le
-nombre d'activations, les dépassements ou activations manquées, ainsi que la
-durée d'exécution et le retard de démarrage. Ces durées sont mesurées avec une
-horloge monotone ; leur résolution et leur coût dépendent de la cible.
+The runtime shall make its current state, the first fault cause, and the
+information needed to identify the relevant task or I/O available. For each
+task, it shall expose at least the activation count, overruns or missed
+activations, execution duration, and start lateness. These durations are
+measured using a monotonic clock; their resolution and overhead depend on the
+target.
 
-Les diagnostics ne doivent pas bloquer indéfiniment l'exécution ni masquer un
-défaut. Leur transport et leur format ne sont pas imposés pour ce jalon.
+Diagnostics shall not block execution indefinitely or hide a fault. Their
+transport and format are not prescribed for this milestone.
 
-## 7. Critères d'acceptation du premier jalon
+## 7. First-milestone acceptance criteria
 
-Sur `native_sim`, avec des E/S simulées contrôlables :
+On `native_sim`, with controllable simulated I/O:
 
-1. Une configuration valide initialise le runtime en état prêt ; une
-   configuration invalide, notamment une période invalide ou deux propriétaires
-   d'une sortie, ne peut pas passer en exécution et produit un diagnostic.
-2. Après une commande de démarrage, plusieurs tâches périodiques exécutent
-   chacune leur programme C++ selon leur configuration. Les mesures de
-   démarrage permettent de vérifier l'absence de dérive systématique due à
-   l'ajout de la durée du cycle à la période, avec une tolérance documentée
-   pour l'environnement de simulation.
-3. Une modification des entrées simulées est visible dans une acquisition
-   ultérieure ; le programme voit une image stable durant son activation et
-   les sorties calculées ne sont publiées qu'après la fin réussie du cycle.
-4. Un programme volontairement trop long déclenche un défaut observable, sans
-   réentrance ni accumulation d'activations. Les sorties sûres configurées sont
-   demandées et un retour tardif du programme ne peut pas les remplacer par
-   des sorties normales.
-5. Une erreur d'acquisition, de publication ou d'application de l'état sûr
-   est observable. Une erreur d'application de l'état sûr n'est pas rapportée
-   comme une mise en sécurité physique réussie.
-6. Un arrêt interdit les nouvelles publications normales et demande les sorties
-   sûres. Après un défaut, aucune reprise automatique n'est effectuée ; une
-   reprise explicite n'est permise qu'une fois ses préconditions satisfaites.
-7. Les diagnostics exposent les informations décrites à la section 6. Les
-   limites de mesure et les commandes nécessaires pour reproduire les tests
-   sont documentées avec l'implémentation.
+1. Valid configuration initializes the runtime to ready. Invalid
+   configuration, including an invalid period or two owners for one output,
+   cannot enter running and produces a diagnostic.
+2. After a start command, multiple periodic tasks each execute their configured
+   C++ program. Startup measurements allow verification that there is no
+   systematic drift caused by adding cycle execution time to the period, with
+   a documented tolerance for the simulation environment.
+3. A change to simulated inputs is visible in a subsequent acquisition; the
+   program sees a stable image during its activation, and computed outputs are
+   published only after the cycle completes successfully.
+4. An intentionally overlong program triggers an observable fault without
+   reentrancy or activation buildup. Configured safe outputs are requested,
+   and a late task return cannot replace them with normal outputs.
+5. Acquisition, publication, or safe-state application errors are observable.
+   Failure to apply the safe state is not reported as a successful physical
+   safe-state transition.
+6. Stopping prohibits new normal publications and requests safe outputs. No
+   automatic resumption occurs after a fault; explicit resumption is allowed
+   only once its preconditions are satisfied.
+7. Diagnostics expose the information described in section 6. Measurement
+   limitations and commands needed to reproduce the tests are documented
+   alongside the implementation.
 
-Ces tests fonctionnels ne prouvent ni le respect de contraintes temporelles sur
-une carte physique, ni la sûreté d'une installation.
+These functional tests do not prove timing guarantees on a physical board or
+the safety of an installation.
 
-## 8. Décisions restant à prendre
+## 8. Open decisions
 
-- Version de Zephyr, chaîne d'outils, version de C++ et stratégie de
-  construction et de test reproductibles.
-- API C++ des programmes, représentation des types et des images d'E/S,
-  mécanisme de configuration et modalités exactes de commande des états.
-- Mécanisme de surveillance, granularité des périodes, limites de ressources,
-  politique de priorités et budget temporel sur chaque cible.
-- Synchronisation des échanges inter-tâches et comportement précis des
-  opérations de démarrage, d'arrêt et de reprise en présence d'une tâche bloquée.
-- Première carte physique, pilotes, correspondance des E/S et moyens de
-  confirmer les valeurs effectivement appliquées.
-- Politique de journalisation, format des diagnostics et stratégie de watchdog
-  adaptée à l'analyse de risques de la cible.
+- Zephyr version, toolchain, C++ version, and reproducible build and test
+  strategy.
+- C++ program API, representation of types and I/O images, configuration
+  mechanism, and exact state-command semantics.
+- Monitoring mechanism, period granularity, resource limits, priority policy,
+  and timing budget on each target.
+- Synchronization for inter-task communication and precise start, stop, and
+  resumption behavior when a task is blocked.
+- First physical board, drivers, I/O mapping, and means of confirming the
+  values actually applied.
+- Logging policy, diagnostic format, and watchdog strategy appropriate to
+  the target's risk analysis.
